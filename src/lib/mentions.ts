@@ -1,7 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm'
 import type { Json } from './body-text'
 import { assertAccess } from './access'
-import { getDb } from './db'
+import { getDb, getQueryDb } from './db'
 import { notFound } from './http'
 import type { MentionCandidate, MentionPerson } from './mention-label'
 import { teamInvite, teamMember, user } from './schema'
@@ -44,7 +44,7 @@ export async function peopleForBody(
 ): Promise<MentionPerson[]> {
   const ids = mentionIdsFromBody(body)
   if (ids.length === 0) return []
-  const db = getDb()
+  const db = getQueryDb()
   if (spaceRow.kind === 'personal') {
     const ownerId = spaceRow.ownerUserId
     if (!ownerId || !ids.includes(ownerId)) return []

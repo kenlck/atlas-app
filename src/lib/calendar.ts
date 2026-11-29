@@ -120,8 +120,8 @@ const eventColumns = {
   allDay: calendarEvent.allDay,
   startAt: calendarEvent.startAt,
   endAt: calendarEvent.endAt,
-  startDate: sql<string | null>`${calendarEvent.startDate}::text`,
-  endDate: sql<string | null>`${calendarEvent.endDate}::text`,
+  startDate: sql<string | null>`cast(${calendarEvent.startDate} as text)`,
+  endDate: sql<string | null>`cast(${calendarEvent.endDate} as text)`,
   note: calendarEvent.note,
 }
 

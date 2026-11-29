@@ -2,6 +2,7 @@ import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { tanstackStartCookies } from 'better-auth/tanstack-start'
 import { getDb } from './db'
+import { isSqlite } from './db-dialect'
 import { MIN_PASSWORD } from './password-policy'
 import { account, session, user, verification } from './schema'
 
@@ -19,7 +20,7 @@ function makeAuth() {
     baseURL,
     secret,
     database: drizzleAdapter(getDb(), {
-      provider: 'pg',
+      provider: isSqlite() ? 'sqlite' : 'pg',
       schema: { user, session, account, verification },
     }),
     emailAndPassword: {
@@ -50,6 +51,10 @@ export function getAuth() {
     auth = makeAuth()
   }
   return auth
+}
+
+export function resetAuth() {
+  auth = undefined
 }
 
 export { MIN_PASSWORD }

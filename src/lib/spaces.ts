@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, isNull, ne, or } from 'drizzle-orm'
 import { assertAccess } from './access'
 import { getDb } from './db'
 import { HttpError } from './http'
@@ -14,7 +14,7 @@ export async function touchLastSpace(userId: string, spaceId: string) {
     .where(
       and(
         eq(user.id, userId),
-        sql`${user.lastSpaceId} is distinct from ${spaceId}`,
+        or(isNull(user.lastSpaceId), ne(user.lastSpaceId, spaceId)),
       ),
     )
 }

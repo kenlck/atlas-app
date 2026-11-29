@@ -1,4 +1,5 @@
-import { getSql } from './db'
+import { getLibsql, getSql } from './db'
+import { isSqlite } from './db-dialect'
 
 const MIN_QUERY = 2
 const DEFAULT_LIMIT = 20
@@ -25,7 +26,7 @@ type SearchRow = {
   body_text: string
   space_id: string
   space_name: string
-  recency: Date | string
+  recency: Date | string | number
 }
 
 function escapeLike(value: string) {
@@ -55,22 +56,72 @@ function snippetAround(text: string, query: string) {
   return `${prefix}${slice}${suffix}`
 }
 
-function isoTime(value: Date | string) {
+function isoTime(value: Date | string | number) {
   if (value instanceof Date) return value.toISOString()
   return new Date(value).toISOString()
 }
 
-// Visibility and the ILIKE match live in this one query.
-export async function searchVisiblePages(
+async function querySearchRows(
   userId: string,
-  query: string,
-  opts?: SearchOptions,
-): Promise<SearchHit[]> {
-  const trimmed = query.trim()
-  if (trimmed.length < MIN_QUERY) return []
-  const pattern = `%${escapeLike(trimmed)}%`
-  const limit = resolveLimit(opts)
-  const rows = await getSql()<SearchRow[]>`
+  pattern: string,
+  limit: number,
+): Promise<SearchRow[]> {
+  if (isSqlite()) {
+    const result = await getLibsql().execute({
+      sql: `
+        WITH RECURSIVE hidden AS (
+          SELECT id FROM page WHERE archived_at IS NOT NULL
+          UNION
+          SELECT child.id
+          FROM page AS child
+          INNER JOIN hidden ON child.parent_id = hidden.id
+        )
+        SELECT
+          page.id,
+          page.title,
+          page.body_text,
+          page.space_id,
+          space.name AS space_name,
+          COALESCE(page.last_edited_at, page.updated_at) AS recency
+        FROM page
+        INNER JOIN space ON space.id = page.space_id
+        WHERE page.archived_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM hidden WHERE hidden.id = page.id
+          )
+          AND (
+            (space.kind = 'personal' AND space.owner_user_id = ?)
+            OR (
+              space.kind = 'team'
+              AND EXISTS (
+                SELECT 1 FROM team_member
+                WHERE team_member.team_id = space.team_id
+                  AND team_member.user_id = ?
+              )
+            )
+          )
+          AND (
+            lower(page.title) LIKE lower(?) ESCAPE '\\'
+            OR lower(page.body_text) LIKE lower(?) ESCAPE '\\'
+          )
+        ORDER BY
+          CASE WHEN lower(page.title) LIKE lower(?) ESCAPE '\\' THEN 0 ELSE 1 END,
+          COALESCE(page.last_edited_at, page.updated_at) DESC
+        LIMIT ?
+      `,
+      args: [userId, userId, pattern, pattern, pattern, limit],
+    })
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      title: String(row.title),
+      body_text: String(row.body_text ?? ''),
+      space_id: String(row.space_id),
+      space_name: String(row.space_name),
+      recency: row.recency as string | number,
+    }))
+  }
+
+  return getSql()<SearchRow[]>`
     WITH RECURSIVE hidden AS (
       SELECT id FROM page WHERE archived_at IS NOT NULL
       UNION
@@ -111,6 +162,19 @@ export async function searchVisiblePages(
       COALESCE(page.last_edited_at, page.updated_at) DESC
     LIMIT ${limit}
   `
+}
+
+// Visibility and the case-insensitive match live in this one query.
+export async function searchVisiblePages(
+  userId: string,
+  query: string,
+  opts?: SearchOptions,
+): Promise<SearchHit[]> {
+  const trimmed = query.trim()
+  if (trimmed.length < MIN_QUERY) return []
+  const pattern = `%${escapeLike(trimmed)}%`
+  const limit = resolveLimit(opts)
+  const rows = await querySearchRows(userId, pattern, limit)
   return rows.map((row) => {
     const titleMatch = includesFold(row.title, trimmed)
     return {

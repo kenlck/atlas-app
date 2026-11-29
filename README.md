@@ -6,15 +6,31 @@ Personal space and nested pages. One Docker image.
 
 The app is configured only by:
 
-- `DATABASE_URL` — Postgres connection string (direct URL for migrations)
+- `DB_DIALECT` — optional. `postgres` (default) or `sqlite`. Setting `DB_DIALECT=sqlite` runs against a local SQLite file (defaults to `./atlas.db` if `DATABASE_URL` is unset). SQLite is also selected automatically when `DATABASE_URL` starts with `file:` or `sqlite:` or is `:memory:`.
+- `DATABASE_URL` — Postgres connection string (direct URL for migrations), or a SQLite path / `file:` / `sqlite:` URL when using SQLite (optional when `DB_DIALECT=sqlite`, defaulting to `./atlas.db`).
 - `BETTER_AUTH_SECRET` — auth signing secret from the environment. Production refuses to boot if it is missing or empty.
 - `BETTER_AUTH_URL` — public origin, e.g. `http://localhost:3000`. This is the better-auth base URL. Production refuses to boot if it is missing or empty.
 - `ADMIN_API_SECRET` — required in production (the process refuses to boot if it is missing or empty). If it is unset, empty, or shorter than 32 characters, `POST /api/admin/reset-password` returns 404.
 - `TRUST_PROXY` — optional. Default off. When `1`, the client IP is the hop `TRUSTED_PROXY_HOPS` from the right of `X-Forwarded-For` (default 1, the rightmost hop). Admin reset and the auth rate limiter use that same address. Otherwise both use the TCP socket peer.
 - `TRUSTED_PROXY_HOPS` — optional. Default `1` when unset. A set value must be a positive integer, or production refuses to boot.
-- `AUTO_MIGRATE` — optional. Off unless the value is exactly `1`. When it is `1`, the start command applies the SQL in `drizzle/` and starts the server only after that exits 0. Concurrent starts take one Postgres advisory lock, so one start applies the migrations and the others wait, then continue. Any other value, including unset, execs `node .output/server/index.mjs` and does not open a migration connection.
+- `AUTO_MIGRATE` — optional. Off unless the value is exactly `1`. When it is `1`, the start command applies the SQL in `drizzle/` (or `drizzle-sqlite/` in SQLite mode) and starts the server only after that exits 0. Concurrent Postgres starts take one advisory lock, so one start applies the migrations and the others wait, then continue. Any other value, including unset, execs `node .output/server/index.mjs` and does not open a migration connection.
 
 ## Local
+
+### Quick start with SQLite (no Postgres required)
+
+```bash
+pnpm install
+export DB_DIALECT=sqlite
+export BETTER_AUTH_SECRET="local-dev-secret-at-least-32-chars"
+export BETTER_AUTH_URL="http://localhost:3000"
+pnpm db:migrate
+pnpm dev
+```
+
+This creates `./atlas.db` (or the path in `DATABASE_URL`, e.g. `DATABASE_URL=file:./data/local.db`) and applies the migrations in `drizzle-sqlite/`.
+
+### Local with PostgreSQL
 
 ```bash
 pnpm install
@@ -22,7 +38,7 @@ pnpm db:migrate
 pnpm dev
 ```
 
-`pnpm db:migrate` applies the SQL in `drizzle/` to `DATABASE_URL`.
+`pnpm db:migrate` applies the SQL in `drizzle/` to `DATABASE_URL` (or `drizzle-sqlite/` when SQLite is enabled).
 
 ## Docker
 
