@@ -2,6 +2,7 @@ import { and, asc, count, eq, sql } from 'drizzle-orm'
 import { assertAccess } from './access'
 import type { SpaceRole } from './access'
 import { getDb } from './db'
+import { isSqlite, isUniqueViolation } from './db-dialect'
 import { forbiddenRole, HttpError, notFound } from './http'
 import { newId } from './ids'
 import { NO_ACCOUNT } from './invite-copy'
@@ -101,18 +102,6 @@ export async function lookupAccount(
 
 export const ALREADY_INVITED = 'Already invited'
 
-function postgresErrorCode(error: unknown) {
-  const seen = new Set<unknown>()
-  let current: unknown = error
-  while (current && typeof current === 'object' && !seen.has(current)) {
-    seen.add(current)
-    const code = (current as { code?: unknown }).code
-    if (typeof code === 'string' && /^\d{5}$/.test(code)) return code
-    current = (current as { cause?: unknown }).cause
-  }
-  return null
-}
-
 export async function createInvite(
   actorId: string,
   teamId: string,
@@ -122,9 +111,11 @@ export async function createInvite(
   const db = getDb()
   try {
     return await db.transaction(async (tx) => {
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtext(${teamId}), hashtext(${inviteeUserId}))`,
-      )
+      if (!isSqlite()) {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtext(${teamId}), hashtext(${inviteeUserId}))`,
+        )
+      }
       const people = await tx
         .select({ id: user.id })
         .from(user)
@@ -167,7 +158,7 @@ export async function createInvite(
     })
   } catch (error) {
     if (error instanceof HttpError) throw error
-    if (postgresErrorCode(error) === '23505') {
+    if (isUniqueViolation(error)) {
       throw new HttpError(409, ALREADY_INVITED)
     }
     throw error
@@ -177,9 +168,11 @@ export async function createInvite(
 export async function acceptInvite(userId: string, inviteId: string) {
   const db = getDb()
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`select id from team_invite where id = ${inviteId} for update`,
-    )
+    if (!isSqlite()) {
+      await tx.execute(
+        sql`select id from team_invite where id = ${inviteId} for update`,
+      )
+    }
     const rows = await tx
       .select()
       .from(teamInvite)
@@ -212,9 +205,11 @@ export async function acceptInvite(userId: string, inviteId: string) {
 export async function declineInvite(userId: string, inviteId: string) {
   const db = getDb()
   await db.transaction(async (tx) => {
-    await tx.execute(
-      sql`select id from team_invite where id = ${inviteId} for update`,
-    )
+    if (!isSqlite()) {
+      await tx.execute(
+        sql`select id from team_invite where id = ${inviteId} for update`,
+      )
+    }
     const rows = await tx
       .select()
       .from(teamInvite)

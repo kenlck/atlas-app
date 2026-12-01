@@ -2,7 +2,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { authenticateBearer } from './api-tokens'
 import type { TokenScope } from './api-tokens'
 import { assertAccess } from './access'
-import { getDb } from './db'
+import { getDb, withRowLock } from './db'
 import {
   BOARD_CONFLICT,
   DRAWING_MAX_BYTES,
@@ -223,12 +223,14 @@ export async function handleDrawingRequest(request: Request) {
     const db = getDb()
     const written = await db.transaction(async (tx) => {
       const held = await holdWritablePage(tx, caller.userId, board.page.id)
-      const locked = await tx
-        .select({ scene: drawing.scene })
-        .from(drawing)
-        .where(eq(drawing.id, board.drawing.id))
-        .limit(1)
-        .for('update')
+      const locked = await withRowLock(
+        tx
+          .select({ scene: drawing.scene })
+          .from(drawing)
+          .where(eq(drawing.id, board.drawing.id))
+          .limit(1),
+        'update',
+      )
       const sceneEdited = sceneChanged(
         sceneFromStored(locked[0]?.scene).elements,
         elements,

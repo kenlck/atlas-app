@@ -11,13 +11,15 @@ const config = defineConfig({
   resolve: { tsconfigPaths: true },
   // Excalidraw touches window at import. Keep it out of the server graph so
   // doc pages and sign-in do not evaluate it.
-  ssr: { external: ['@excalidraw/excalidraw'] },
+  ssr: { external: ['@excalidraw/excalidraw', '@libsql/client'] },
   plugins: [
     devtools(),
     nitro({
       preset: 'node-server',
       plugins: ['src/server/production-env.ts'],
-      rollupConfig: { external: [/^@sentry\//, '@excalidraw/excalidraw'] },
+      rollupConfig: {
+        external: [/^@sentry\//, '@excalidraw/excalidraw', '@libsql/client'],
+      },
     }),
     tailwindcss(),
     tanstackStart(),

@@ -4,7 +4,8 @@ import type { SpaceRole } from './access'
 import { emptyDoc, tiptapToText } from './body-text'
 import type { Json } from './body-text'
 import { diagramIds } from './diagram'
-import { getDb } from './db'
+import { getDb, withRowLock } from './db'
+import { isSqlite } from './db-dialect'
 import {
   cleanPreviewSvg,
   drawingLabelText,
@@ -135,6 +136,7 @@ type MoveTx = {
 }
 
 async function lockSpaces(tx: MoveTx, spaceIds: string[]) {
+  if (isSqlite()) return
   const unique = [...new Set(spaceIds)].sort()
   for (const spaceId of unique) {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${spaceId}))`)
@@ -157,6 +159,26 @@ export async function targetIsSelfOrDescendant(
   pageId: string,
   parentId: string,
 ) {
+  if (isSqlite()) {
+    const sqliteTx = tx as unknown as {
+      all: (query: ReturnType<typeof sql>) => Promise<unknown[]>
+    }
+    const rows = await sqliteTx.all(sql`
+      with recursive descendants(id, depth, path) as (
+        select id, 0, ',' || id || ','
+        from page
+        where id = ${pageId}
+        union all
+        select p.id, d.depth + 1, d.path || p.id || ','
+        from page p
+        inner join descendants d on p.parent_id = d.id
+        where d.depth < ${MAX_PAGE_DEPTH}
+          and instr(d.path, ',' || p.id || ',') = 0
+      )
+      select id from descendants where id = ${parentId} limit 1
+    `)
+    return rows.length > 0
+  }
   const result = await tx.execute(sql`
     with recursive descendants as (
       select id, 0 as depth, array[id] as path
@@ -394,10 +416,7 @@ type PageTx = Parameters<
   Parameters<ReturnType<typeof getDb>['transaction']>[0]
 >[0]
 
-async function lockerName(
-  db: Pick<PageTx, 'select'>,
-  userId: string | null,
-) {
+async function lockerName(db: Pick<PageTx, 'select'>, userId: string | null) {
   if (!userId) return 'someone'
   const rows = await db
     .select({ name: user.name })
@@ -412,7 +431,11 @@ async function lockWritablePage(
   tx: PageTx,
   userId: string,
   pageId: string,
-  options?: { allowArchived?: boolean; purpose?: 'write' | 'lock'; ignoreLock?: boolean },
+  options?: {
+    allowArchived?: boolean
+    purpose?: 'write' | 'lock'
+    ignoreLock?: boolean
+  },
 ) {
   const preview = await tx
     .select({ spaceId: page.spaceId })
@@ -433,17 +456,19 @@ async function lockWritablePage(
     if (spaceRow.ownerUserId !== userId) notFound()
     role = 'personal'
   } else if (spaceRow.teamId) {
-    const members = await tx
-      .select({ userId: teamMember.userId })
-      .from(teamMember)
-      .where(
-        and(
-          eq(teamMember.teamId, spaceRow.teamId),
-          eq(teamMember.userId, userId),
-        ),
-      )
-      .limit(1)
-      .for('key share')
+    const members = await withRowLock(
+      tx
+        .select({ userId: teamMember.userId })
+        .from(teamMember)
+        .where(
+          and(
+            eq(teamMember.teamId, spaceRow.teamId),
+            eq(teamMember.userId, userId),
+          ),
+        )
+        .limit(1),
+      'key share',
+    )
     if (!members[0]) notFound()
     const roles = await tx
       .select({ role: teamMember.role })
@@ -461,12 +486,10 @@ async function lockWritablePage(
   } else {
     notFound()
   }
-  const rows = await tx
-    .select()
-    .from(page)
-    .where(eq(page.id, pageId))
-    .limit(1)
-    .for('update')
+  const rows = await withRowLock(
+    tx.select().from(page).where(eq(page.id, pageId)).limit(1),
+    'update',
+  )
   const row = rows[0]
   if (!row || row.spaceId !== spaceId) notFound()
   if (row.archivedAt && !options?.allowArchived) notFound()
@@ -478,16 +501,27 @@ async function lockWritablePage(
     options?.purpose !== 'lock' &&
     !canWriteLockedPage(role, row.lockedBy, userId)
   ) {
-    throw new HttpError(423, `Page is locked by ${await lockerName(tx, row.lockedBy)}`)
+    throw new HttpError(
+      423,
+      `Page is locked by ${await lockerName(tx, row.lockedBy)}`,
+    )
   }
   return { page: row, space: spaceRow, role }
 }
 
-export async function holdWritablePage(tx: PageTx, userId: string, pageId: string) {
+export async function holdWritablePage(
+  tx: PageTx,
+  userId: string,
+  pageId: string,
+) {
   return lockWritablePage(tx, userId, pageId)
 }
 
-export async function setPageLock(userId: string, pageId: string, locked: boolean) {
+export async function setPageLock(
+  userId: string,
+  pageId: string,
+  locked: boolean,
+) {
   const db = getDb()
   await db.transaction(async (tx) => {
     const held = await lockWritablePage(tx, userId, pageId, { purpose: 'lock' })
@@ -644,7 +678,12 @@ async function writeDocBody(
 
 export async function savePage(
   userId: string,
-  input: { pageId: string; title: string; body: Json; updatedAt?: string | null },
+  input: {
+    pageId: string
+    title: string
+    body: Json
+    updatedAt?: string | null
+  },
 ) {
   const access = await assertAccess(userId, { pageId: input.pageId })
   const title = assertPageTitle(input.title)
@@ -654,10 +693,7 @@ export async function savePage(
     const expected = expectedUpdatedAt(input.updatedAt)
     await db.transaction(async (tx) => {
       const locked = await lockWritablePage(tx, userId, input.pageId)
-      if (
-        expected &&
-        locked.page.updatedAt.getTime() !== expected.getTime()
-      ) {
+      if (expected && locked.page.updatedAt.getTime() !== expected.getTime()) {
         throw new HttpError(409, 'Conflict')
       }
       await tx
