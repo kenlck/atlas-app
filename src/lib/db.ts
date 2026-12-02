@@ -9,7 +9,7 @@ import type {
 import type { drizzle as DrizzleLibsql } from 'drizzle-orm/libsql'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
-import { isSqlite, resolveSqliteTarget } from './db-dialect'
+import { isSqlite, resolveActiveSqliteTarget } from './db-dialect'
 import { postgresPoolOptions } from './postgres-options'
 import * as pgSchema from './schema-pg'
 import * as sqliteSchema from './schema-sqlite'
@@ -119,7 +119,7 @@ export function getLibsql(): LibsqlClient {
     throw new Error('getLibsql() is only available when using SQLite')
   }
   if (!globalForDb.atlasLibsql) {
-    const target = resolveSqliteTarget()
+    const target = resolveActiveSqliteTarget()
     if (target.filePath) {
       mkdirSync(dirname(target.filePath), { recursive: true })
     }
