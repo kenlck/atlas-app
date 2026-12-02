@@ -58,6 +58,7 @@ export type PageView = {
     version: number
     elements: DrawingScene['elements']
     appState: DrawingScene['appState']
+    files: DrawingScene['files']
   } | null
 }
 
@@ -281,6 +282,7 @@ export async function getPageView(
           version: board.version,
           elements: scene?.elements ?? [],
           appState: scene?.appState ?? {},
+          files: scene?.files ?? {},
         }
       : null,
   }

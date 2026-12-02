@@ -6,13 +6,16 @@ import { getDb, withRowLock } from './db'
 import {
   BOARD_CONFLICT,
   DRAWING_MAX_BYTES,
+  activeDrawingFiles,
   cleanPreviewSvg,
   drawingLabelText,
+  hasPendingImage,
+  parseDrawingFiles,
   plainAppState,
   plainElements,
+  sameDrawingFiles,
   sceneChanged,
   sceneFromStored,
-  sceneRejection,
 } from './drawing'
 import type { DrawingScene } from './drawing'
 import { HttpError, notFound } from './http'
@@ -141,6 +144,7 @@ function boardPayload(row: {
     version: row.version,
     elements: scene.elements,
     appState: scene.appState,
+    files: scene.files,
     previewSvg: cleanPreviewSvg(row.previewSvg),
   }
 }
@@ -193,9 +197,11 @@ export async function handleDrawingRequest(request: Request) {
     ) {
       return json({ error: 'Bad request' }, 400)
     }
-    if (sceneRejection({ files: record.files ?? null, elements })) {
+    const parsedFiles = parseDrawingFiles(record.files)
+    if (!parsedFiles || hasPendingImage(elements, parsedFiles)) {
       return json({ error: 'Bad request' }, 400)
     }
+    const files = activeDrawingFiles(elements, parsedFiles)
     const version = record.version
     if (
       typeof version !== 'number' ||
@@ -207,6 +213,7 @@ export async function handleDrawingRequest(request: Request) {
     const scene: DrawingScene = {
       elements,
       appState: plainAppState(record.appState),
+      files,
     }
     const preview =
       record.previewSvg === undefined
@@ -231,10 +238,10 @@ export async function handleDrawingRequest(request: Request) {
           .limit(1),
         'update',
       )
-      const sceneEdited = sceneChanged(
-        sceneFromStored(locked[0]?.scene).elements,
-        elements,
-      )
+      const storedScene = sceneFromStored(locked[0]?.scene)
+      const sceneEdited =
+        sceneChanged(storedScene.elements, elements) ||
+        !sameDrawingFiles(storedScene.files, files)
       const rows = await tx
         .update(drawing)
         .set({

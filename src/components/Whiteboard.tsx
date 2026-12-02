@@ -1,7 +1,13 @@
 import { useRouter } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import type { ComponentType } from 'react'
-import { canonicalElements, sceneFollowup, userSceneChanged } from '#/lib/drawing'
+import {
+  canonicalElements,
+  sameDrawingFiles,
+  sceneFollowup,
+  userSceneChanged,
+} from '#/lib/drawing'
+import type { DrawingFiles } from '#/lib/drawing'
 import {
   browserDrawingSaveTransport,
   deliverDrawingSave,
@@ -14,16 +20,23 @@ import { PageMenu } from './PageMenu'
 import { lockBannerText, lockHolderName } from '#/lib/page-lock-message'
 import { PageModeBar, saveStatusLabel } from './PageModeBar'
 
-type SaveState = 'saved' | 'saving' | 'error' | 'conflict'
+type SaveState = 'saved' | 'saving' | 'error' | 'conflict' | 'too-big'
 
 type CanvasProps = {
   elements: unknown[]
   appState: Record<string, unknown>
+  files: DrawingFiles
   viewMode: boolean
-  onScene: (elements: unknown[], appState: Record<string, unknown>) => void
+  onScene: (
+    elements: unknown[],
+    appState: Record<string, unknown>,
+    files: DrawingFiles,
+  ) => void
 }
 
 const SAVE_URL = '/api/drawings'
+const TOO_BIG_COPY =
+  'This drawing is too big to save (over 2 MB). Remove or resize some images.'
 
 export function Whiteboard({ page }: { page: PageView }) {
   const router = useRouter()
@@ -45,9 +58,12 @@ export function Whiteboard({ page }: { page: PageView }) {
   const savedTitle = useRef(page.title)
   const elementsRef = useRef<unknown[]>(board?.elements ?? [])
   const appStateRef = useRef<Record<string, unknown>>(board?.appState ?? {})
+  const filesRef = useRef<DrawingFiles>(board?.files ?? {})
   const versionRef = useRef(board?.version ?? 1)
   const savedCanon = useRef('')
+  const savedFiles = useRef<DrawingFiles>(board?.files ?? {})
   const baselineElements = useRef<unknown[]>(board?.elements ?? [])
+  const baselineFiles = useRef<DrawingFiles>(board?.files ?? {})
   const baselineReady = useRef(false)
   const dirtyRef = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -70,7 +86,7 @@ export function Whiteboard({ page }: { page: PageView }) {
     title: titleRef.current,
     elements: elementsRef.current,
     appState: appStateRef.current,
-    files: {},
+    files: filesRef.current,
     via,
   })
 
@@ -84,13 +100,19 @@ export function Whiteboard({ page }: { page: PageView }) {
     setSaveState('saved')
   }
 
-  const adopt = (elements: unknown[]) => {
+  const adopt = (elements: unknown[], files: DrawingFiles) => {
     baselineElements.current = elements
+    baselineFiles.current = files
     savedCanon.current = canonicalElements(elements)
+    savedFiles.current = files
     baselineReady.current = true
   }
 
-  const applyResult = async (response: Response, sentElements: unknown[]) => {
+  const applyResult = async (
+    response: Response,
+    sentElements: unknown[],
+    sentFiles: DrawingFiles,
+  ) => {
     if (response.status === 423) {
       const body = (await response.json().catch(() => null)) as { error?: unknown } | null
       freeze(lockHolderName(body?.error ?? body) ?? 'someone')
@@ -107,6 +129,11 @@ export function Whiteboard({ page }: { page: PageView }) {
       setSaveState('conflict')
       return false
     }
+    if (response.status === 413) {
+      dirtyRef.current = true
+      setSaveState('too-big')
+      return false
+    }
     if (!response.ok) {
       dirtyRef.current = true
       setSaveState('error')
@@ -116,16 +143,18 @@ export function Whiteboard({ page }: { page: PageView }) {
     if (typeof body.version === 'number') versionRef.current = body.version
     savedTitle.current = titleRef.current
     const follow = sceneFollowup(sentElements, elementsRef.current)
-    if (follow === 'save') {
+    if (follow === 'save' || !sameDrawingFiles(sentFiles, filesRef.current)) {
       baselineElements.current = sentElements
+      baselineFiles.current = sentFiles
       savedCanon.current = canonicalElements(sentElements)
+      savedFiles.current = sentFiles
       followSave.current()
     } else if (follow === 'adopt') {
-      adopt(elementsRef.current)
+      adopt(elementsRef.current, filesRef.current)
       dirtyRef.current = false
       setSaveState('saved')
     } else {
-      adopt(sentElements)
+      adopt(sentElements, sentFiles)
       dirtyRef.current = false
       setSaveState('saved')
     }
@@ -142,8 +171,11 @@ export function Whiteboard({ page }: { page: PageView }) {
     clearTimer()
     if (deletedRef.current || frozenRef.current) return false
     if (saveStateRef.current === 'conflict') return false
-    if (!dirtyRef.current) return saveStateRef.current !== 'error'
+    if (!dirtyRef.current) {
+      return saveStateRef.current !== 'error' && saveStateRef.current !== 'too-big'
+    }
     const sentElements = elementsRef.current
+    const sentFiles = filesRef.current
     const body = JSON.stringify(payload('autosave'))
     dirtyRef.current = false
     setSaveState('saving')
@@ -154,7 +186,7 @@ export function Whiteboard({ page }: { page: PageView }) {
         credentials: 'include',
         body,
       })
-      return await applyResult(response, sentElements)
+      return await applyResult(response, sentElements, sentFiles)
     } catch {
       dirtyRef.current = true
       setSaveState('error')
@@ -197,9 +229,12 @@ export function Whiteboard({ page }: { page: PageView }) {
   useEffect(() => {
     baselineReady.current = false
     savedCanon.current = ''
+    savedFiles.current = board?.files ?? {}
     baselineElements.current = board?.elements ?? []
+    baselineFiles.current = board?.files ?? {}
     elementsRef.current = board?.elements ?? []
     appStateRef.current = board?.appState ?? {}
+    filesRef.current = board?.files ?? {}
     versionRef.current = board?.version ?? 1
   }, [board?.id])
 
@@ -273,12 +308,16 @@ export function Whiteboard({ page }: { page: PageView }) {
           {lockBannerText(held)}
         </div>
       )}
-      {deleted || held || saveState !== 'error' ? null : (
+      {deleted || held || (saveState !== 'error' && saveState !== 'too-big') ? null : (
         <div className="retry">
-          Couldn't save.
-          <button type="button" onClick={() => void flushSave()}>
-            Retry
-          </button>
+          <span className="retry-copy">
+            {saveState === 'too-big' ? TOO_BIG_COPY : "Couldn't save."}
+          </span>
+          {saveState === 'too-big' ? null : (
+            <button type="button" onClick={() => void flushSave()}>
+              Retry
+            </button>
+          )}
         </div>
       )}
       {deleted || saveState !== 'conflict' ? null : (
@@ -323,21 +362,31 @@ export function Whiteboard({ page }: { page: PageView }) {
             key={board.id}
             elements={board.elements}
             appState={board.appState}
+            files={board.files}
             viewMode={!editing || Boolean(held) || !page.canEdit}
-            onScene={(elements, appState) => {
+            onScene={(elements, appState, files) => {
               if (frozenRef.current) return
               elementsRef.current = elements
               appStateRef.current = appState
+              filesRef.current = files
               if (!baselineReady.current) {
-                adopt(elements)
+                adopt(elements, files)
                 return
               }
-              if (!userSceneChanged(baselineElements.current, elements)) {
-                if (!dirtyRef.current) adopt(elements)
+              if (
+                !userSceneChanged(baselineElements.current, elements) &&
+                sameDrawingFiles(baselineFiles.current, files)
+              ) {
+                if (!dirtyRef.current) adopt(elements, files)
                 return
               }
               if (!editingRef.current) return
-              if (canonicalElements(elements) === savedCanon.current) return
+              if (
+                canonicalElements(elements) === savedCanon.current &&
+                sameDrawingFiles(savedFiles.current, files)
+              ) {
+                return
+              }
               schedule()
             }}
           />

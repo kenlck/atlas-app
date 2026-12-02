@@ -5,13 +5,18 @@ import { getDb } from '../src/lib/db'
 import {
   DRAWING_MAX_BYTES,
   WHITEBOARD_PLACEHOLDER,
+  activeDrawingFiles,
   canonicalElements,
+  cleanPreviewSvg,
   drawingLabelText,
+  sameDrawingFiles,
   sceneChanged,
   sceneFollowup,
   sceneRejection,
   userSceneChanged,
 } from '../src/lib/drawing'
+import type { DrawingFiles } from '../src/lib/drawing'
+import { deliverDrawingSave } from '../src/lib/drawing-keepalive'
 import { handleDrawingRequest } from '../src/lib/drawing-request'
 import { handleMcp } from '../src/lib/mcp'
 import {
@@ -448,5 +453,250 @@ describe('scene edits a person made', () => {
     const typed = { ...fixed, text: 'Hello', originalText: 'Hello' }
     expect(userSceneChanged([typed], [{ ...typed, text: 'Hello\nthere' }])).toBe(false)
     expect(userSceneChanged([typed], [{ ...typed, originalText: 'Hello!' }])).toBe(true)
+  })
+})
+
+describe('embedded board images', () => {
+  const PNG_DATA =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+  function sampleFiles(id = 'file-png-1', dataURL = PNG_DATA): DrawingFiles {
+    return {
+      [id]: {
+        id,
+        mimeType: 'image/png',
+        dataURL,
+        created: 1_700_000_000_000,
+      },
+    }
+  }
+
+  it('validates image files and active image references', () => {
+    const validFiles = sampleFiles()
+    expect(
+      sceneRejection({
+        files: validFiles,
+        elements: [{ id: 'img-1', type: 'image', fileId: 'file-png-1' }],
+      }),
+    ).toBeNull()
+
+    // Deleted image elements do not require a file entry.
+    expect(
+      sceneRejection({
+        files: {},
+        elements: [
+          { id: 'img-del', type: 'image', fileId: 'gone', isDeleted: true },
+        ],
+      }),
+    ).toBeNull()
+
+    // Dangling active image references are rejected.
+    expect(
+      sceneRejection({
+        files: validFiles,
+        elements: [{ id: 'img-2', type: 'image', fileId: 'missing' }],
+      }),
+    ).toBe('image')
+
+    // Malformed, disallowed MIME, mismatched dataURL, and unsafe SVG files are rejected.
+    expect(
+      sceneRejection({
+        files: {
+          bad: {
+            id: 'bad',
+            mimeType: 'text/html',
+            dataURL: 'data:text/html;base64,PHNjcmlwdD4=',
+            created: 1,
+          },
+        },
+        elements: [],
+      }),
+    ).toBe('files')
+    expect(
+      sceneRejection({
+        files: {
+          mismatch: {
+            id: 'mismatch',
+            mimeType: 'image/png',
+            dataURL: 'data:image/jpeg;base64,AAAA',
+            created: 1,
+          },
+        },
+        elements: [],
+      }),
+    ).toBe('files')
+    expect(
+      sceneRejection({
+        files: {
+          xss: {
+            id: 'xss',
+            mimeType: 'image/svg+xml',
+            dataURL: `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>')}`,
+            created: 1,
+          },
+        },
+        elements: [],
+      }),
+    ).toBe('files')
+
+    // Clean SVG files are accepted.
+    expect(
+      sceneRejection({
+        files: {
+          svg1: {
+            id: 'svg1',
+            mimeType: 'image/svg+xml',
+            dataURL: `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>')}`,
+            created: 1,
+          },
+        },
+        elements: [{ id: 'img-svg', type: 'image', fileId: 'svg1' }],
+      }),
+    ).toBeNull()
+  })
+
+  it('prunes unreferenced files and ignores lastRetrieved churn', () => {
+    const files = {
+      ...sampleFiles('keep'),
+      ...sampleFiles('drop'),
+    }
+    const active = activeDrawingFiles(
+      [
+        { id: 'i1', type: 'image', fileId: 'keep' },
+        { id: 'i2', type: 'image', fileId: 'drop', isDeleted: true },
+      ],
+      files,
+    )
+    expect(Object.keys(active)).toEqual(['keep'])
+
+    const withRetrieved: DrawingFiles = {
+      keep: { ...files.keep, lastRetrieved: 1_700_000_005_000 },
+    }
+    expect(sameDrawingFiles(active, withRetrieved)).toBe(true)
+    expect(
+      sameDrawingFiles(active, sampleFiles('keep', 'data:image/png;base64,AAAA')),
+    ).toBe(false)
+  })
+
+  it('preserves raster data URLs and blocks unsafe svg data URLs in cleanPreviewSvg', () => {
+    // Base64 ending in /onab= must not be mistaken for an on*= event handler.
+    const trickyPng = 'data:image/png;base64,iVBORw0KGgo/onab='
+    const preview = `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><image href="${trickyPng}" width="10" height="10" /></svg>`
+    const cleaned = cleanPreviewSvg(preview)
+    expect(cleaned).toContain(`href="${trickyPng}"`)
+    expect(cleaned).not.toContain('onload')
+
+    // Unsafe embedded SVG data URLs are rejected.
+    const xssBase64 = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')}`
+    expect(
+      cleanPreviewSvg(
+        `<svg xmlns="http://www.w3.org/2000/svg"><image href="${xssBase64}" /></svg>`,
+      ),
+    ).toBeNull()
+    expect(
+      cleanPreviewSvg(
+        `<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml,<svg onload=alert(1)/>" /></svg>`,
+      ),
+    ).toBeNull()
+
+    // Large SVG previews above 500 KB (within DRAWING_MAX_BYTES) are allowed.
+    const largePng = `data:image/png;base64,${'A'.repeat(600_000)}`
+    const largePreview = `<svg xmlns="http://www.w3.org/2000/svg"><image href="${largePng}" /></svg>`
+    expect(cleanPreviewSvg(largePreview)).toBe(largePreview)
+  })
+
+  it('persists embedded PNG images through /api/drawings and getPageView and prunes on delete', async () => {
+    const owner = await createUser('Image Board Owner')
+    const board = await createPage(owner.user.id, {
+      spaceId: owner.space.id,
+      title: 'Board with image',
+      kind: 'whiteboard',
+    })
+    const token = await createApiToken(owner.user.id, {
+      name: 'img-owner',
+      scope: 'read_write',
+      expiry: '30d',
+    })
+
+    const imageEl = {
+      id: 'img-1',
+      type: 'image',
+      fileId: 'file-png-1',
+      x: 10,
+      y: 20,
+      width: 100,
+      height: 80,
+      status: 'saved',
+    }
+    const saved = await post(token.token, {
+      pageId: board.id,
+      version: 1,
+      elements: [imageEl, { id: 't1', type: 'text', text: 'architecture' }],
+      appState: {},
+      files: {
+        ...sampleFiles('file-png-1'),
+        ...sampleFiles('unused-file'),
+      },
+    })
+    expect(saved.status).toBe(200)
+
+    const loaded = await get(token.token, `pageId=${board.id}`)
+    expect(loaded.status).toBe(200)
+    const body = (await loaded.json()) as {
+      version: number
+      elements: unknown[]
+      files: DrawingFiles
+    }
+    expect(body.version).toBe(2)
+    expect(Object.keys(body.files)).toEqual(['file-png-1'])
+    expect(body.files['file-png-1']?.dataURL).toBe(PNG_DATA)
+
+    const view = await getPageView(owner.user.id, board.id)
+    expect(view.drawing?.files['file-png-1']?.dataURL).toBe(PNG_DATA)
+
+    // Base64 payload is not indexed into page search text.
+    const pngHits = await searchVisiblePages(owner.user.id, 'iVBORw0KGgo')
+    expect(pngHits.some((hit) => hit.id === board.id)).toBe(false)
+    const labelHits = await searchVisiblePages(owner.user.id, 'architecture')
+    expect(labelHits.some((hit) => hit.id === board.id)).toBe(true)
+
+    // Deleting the image element allows saving with empty files and clears stored files.
+    const removed = await post(token.token, {
+      pageId: board.id,
+      version: 2,
+      elements: [{ ...imageEl, isDeleted: true }],
+      appState: {},
+      files: {},
+    })
+    expect(removed.status).toBe(200)
+    const afterRemove = (await (await get(token.token, `pageId=${board.id}`)).json()) as {
+      files: DrawingFiles
+    }
+    expect(afterRemove.files).toEqual({})
+  })
+
+  it('preserves files in deliverDrawingSave flush payloads', () => {
+    const files = sampleFiles()
+    let sentBody = ''
+    const via = deliverDrawingSave(
+      {
+        pageId: 'p1',
+        version: 1,
+        elements: [{ id: 'img-1', type: 'image', fileId: 'file-png-1' }],
+        appState: {},
+        files,
+      },
+      {
+        beacon: (_url, body) => {
+          sentBody = body
+          return true
+        },
+        fetchKeepalive: () => undefined,
+      },
+    )
+    expect(via).toBe('beacon')
+    const parsed = JSON.parse(sentBody) as { files?: DrawingFiles; via?: string }
+    expect(parsed.via).toBe('flush')
+    expect(parsed.files?.['file-png-1']?.dataURL).toBe(PNG_DATA)
   })
 })

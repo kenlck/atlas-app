@@ -222,4 +222,63 @@ describe('diagram blocks', () => {
     const view = await getPageView(owner.user.id, doc.id).catch(() => null)
     expect(view?.id).toBe(doc.id)
   })
+
+  it('persists and duplicates embedded PNG images in diagram blocks', async () => {
+    const owner = await createUser('Diagram Image Owner')
+    const doc = await createPage(owner.user.id, {
+      spaceId: owner.space.id,
+      title: 'Diagram with PNG',
+    })
+    const created = await createDiagram(owner.user.id, doc.id)
+    await savePage(owner.user.id, {
+      pageId: doc.id,
+      title: 'Diagram with PNG',
+      body: {
+        type: 'doc',
+        content: [{ type: 'diagram', attrs: { drawingId: created.id } }],
+      },
+    })
+    const token = await createApiToken(owner.user.id, {
+      name: 'owner',
+      scope: 'read_write',
+      expiry: '30d',
+    })
+    const pngData =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    const previewSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="${pngData}" width="10" height="10" /></svg>`
+    const saved = await post(token.token, {
+      drawingId: created.id,
+      version: 1,
+      elements: [{ id: 'img-1', type: 'image', fileId: 'f1', x: 0, y: 0, width: 10, height: 10 }],
+      appState: {},
+      files: {
+        f1: {
+          id: 'f1',
+          mimeType: 'image/png',
+          dataURL: pngData,
+          created: 1_700_000_000_000,
+        },
+      },
+      previewSvg,
+    })
+    expect(saved.status).toBe(200)
+
+    const loaded = (await (await get(token.token, `drawingId=${created.id}`)).json()) as {
+      files?: Record<string, { dataURL?: string }>
+      previewSvg?: string | null
+    }
+    expect(loaded.files?.f1?.dataURL).toBe(pngData)
+    expect(loaded.previewSvg).toContain(pngData)
+
+    const duplicated = await duplicatePage(owner.user.id, doc.id)
+    const dupId = diagramIds(duplicated.body)[0] ?? ''
+    expect(dupId).toBeTruthy()
+    expect(dupId).not.toBe(created.id)
+    const dupLoaded = (await (await get(token.token, `drawingId=${dupId}`)).json()) as {
+      files?: Record<string, { dataURL?: string }>
+      previewSvg?: string | null
+    }
+    expect(dupLoaded.files?.f1?.dataURL).toBe(pngData)
+    expect(dupLoaded.previewSvg).toContain(pngData)
+  })
 })
