@@ -7,6 +7,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator'
 import postgres from 'postgres'
 import { assertLocalDatabaseUrl } from '../scripts/verify-local'
 import { isSqlite, resolveSqliteTarget } from '../src/lib/db-dialect'
+import { isLocalMode } from '../src/lib/local-mode'
 import { testDatabaseUrl } from './db-url'
 
 process.env.BETTER_AUTH_SECRET =
@@ -19,7 +20,14 @@ process.env.ADMIN_API_SECRET =
 const rootDir = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 if (isSqlite()) {
-  if (!process.env.DATABASE_URL) {
+  const raw = process.env.DATABASE_URL?.trim() ?? ''
+  const lower = raw.toLowerCase()
+  const sqliteLike =
+    lower === ':memory:' ||
+    lower.startsWith('file:') ||
+    lower.startsWith('sqlite:')
+  // Local mode must not open a Postgres URL as a SQLite filename.
+  if (!raw || (isLocalMode() && !sqliteLike)) {
     process.env.DATABASE_URL = `file:${join(tmpdir(), `atlas-test-${process.pid}.db`)}`
   }
   const target = resolveSqliteTarget(process.env.DATABASE_URL)

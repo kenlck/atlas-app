@@ -1,12 +1,24 @@
 import { resolve } from 'node:path'
+import { isLocalMode } from './local-mode'
 
 export type DbDialect = 'postgres' | 'sqlite'
 
 const DEFAULT_SQLITE_PATH = './atlas.db'
 
+function isSqliteUrl(raw: string) {
+  const lower = raw.toLowerCase()
+  return (
+    lower === ':memory:' ||
+    lower.startsWith('file:') ||
+    lower.startsWith('sqlite:')
+  )
+}
+
 export function getDbDialect(
   env: Record<string, string | undefined> = process.env,
 ): DbDialect {
+  // Local mode always stores data in SQLite, including when DATABASE_URL is Postgres.
+  if (isLocalMode(env)) return 'sqlite'
   const rawDialect = env.DB_DIALECT?.trim().toLowerCase()
   if (rawDialect) {
     if (rawDialect === 'sqlite') return 'sqlite'
@@ -43,6 +55,18 @@ export type SqliteTarget = {
   url: string
   /** Resolved local filesystem path, or `null` for an in-memory database. */
   filePath: string | null
+}
+
+// Where local mode (or an explicit SQLite dialect) should open its database.
+// A Postgres DATABASE_URL is ignored while local mode is on so it is not used as a filename.
+export function resolveActiveSqliteTarget(
+  env: Record<string, string | undefined> = process.env,
+): SqliteTarget {
+  const raw = env.DATABASE_URL?.trim() ?? ''
+  if (isLocalMode(env) && !isSqliteUrl(raw)) {
+    return resolveSqliteTarget('')
+  }
+  return resolveSqliteTarget(raw)
 }
 
 export function resolveSqliteTarget(raw?: string): SqliteTarget {

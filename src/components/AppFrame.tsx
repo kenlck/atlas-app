@@ -122,6 +122,7 @@ export function AppFrame({
   role,
   pendingInvites,
   onRetry,
+  localMode = false,
 }: {
   spaceId: string
   spaceName: string
@@ -133,6 +134,7 @@ export function AppFrame({
   role: SpaceRole
   pendingInvites: number
   onRetry?: () => void
+  localMode?: boolean
 }) {
   const [drawer, setDrawer] = useState(false)
   const [moving, setMoving] = useState<string | null>(null)
@@ -373,6 +375,7 @@ export function AppFrame({
           spaces={spaces}
           role={role}
           pendingInvites={pendingInvites}
+          localMode={localMode}
           onOpenSearch={() => {
             setDrawer(false)
             setSearchOpen(true)

@@ -1,4 +1,5 @@
 import { HttpError } from './http'
+import { isLocalMode } from './local-mode'
 import { PAGE_BODY_MAX_BYTES, parseSavePayload } from './page-input'
 import { savePage } from './pages'
 import { requireUnlockedSession } from './session'
@@ -14,16 +15,32 @@ function appOrigin() {
   }
 }
 
+function loopbackOrigin(header: string) {
+  try {
+    const url = new URL(header)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+    const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1'
+  } catch {
+    return false
+  }
+}
+
 // Sync XHR, sendBeacon, and keepalive fetch on this origin all send Origin.
 export function saveOriginAllowed(request: Request) {
   const expected = appOrigin()
   const header = request.headers.get('origin')
-  if (!expected || !header) return false
-  try {
-    return new URL(header).origin === expected
-  } catch {
-    return false
+  if (expected) {
+    if (!header) return false
+    try {
+      return new URL(header).origin === expected
+    } catch {
+      return false
+    }
   }
+  // Local dev often omits BETTER_AUTH_URL. Keep the check, and only allow loopback.
+  if (!isLocalMode() || !header) return false
+  return loopbackOrigin(header)
 }
 
 export { parseSavePayload } from './page-input'
@@ -51,7 +68,9 @@ async function readCappedJson(request: Request): Promise<string | 'too-large'> {
     chunks.push(next.value)
     next = await reader.read()
   }
-  return new TextDecoder().decode(chunks.length === 1 ? chunks[0] : concatBytes(chunks, total))
+  return new TextDecoder().decode(
+    chunks.length === 1 ? chunks[0] : concatBytes(chunks, total),
+  )
 }
 
 function concatBytes(chunks: Uint8Array[], total: number) {
@@ -94,7 +113,10 @@ export async function handlePageSave(request: Request) {
     if (typeof stamp !== 'string' || !Number.isFinite(Date.parse(stamp))) {
       return json({ error: 'Bad request' }, 400)
     }
-    const view = await savePage(session.user.id, { ...parsed, updatedAt: stamp })
+    const view = await savePage(session.user.id, {
+      ...parsed,
+      updatedAt: stamp,
+    })
     await touchLastSpace(session.user.id, view.spaceId)
     return new Response(null, {
       status: 204,

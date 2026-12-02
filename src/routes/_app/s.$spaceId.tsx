@@ -55,6 +55,7 @@ function SpaceLayout() {
       spaces={data.spaces}
       role={data.role}
       pendingInvites={data.pendingInvites}
+      localMode={session.localMode}
     />
   )
 }
@@ -73,6 +74,7 @@ function SpaceError() {
       spaces={[{ id: spaceId, name, kind: 'personal', role: 'personal' }]}
       role="personal"
       pendingInvites={0}
+      localMode={session.localMode}
       error="Couldn't load this space."
       onRetry={() => {
         void router.invalidate()

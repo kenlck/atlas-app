@@ -1,5 +1,5 @@
 import { defineConfig } from 'drizzle-kit'
-import { isSqlite, resolveSqliteTarget } from './src/lib/db-dialect'
+import { isSqlite, resolveActiveSqliteTarget } from './src/lib/db-dialect'
 
 const sqlite = isSqlite()
 
@@ -17,7 +17,7 @@ export default defineConfig(
         schema: './src/lib/schema-sqlite.ts',
         out: './drizzle-sqlite',
         dialect: 'sqlite',
-        dbCredentials: { url: resolveSqliteTarget().url },
+        dbCredentials: { url: resolveActiveSqliteTarget().url },
       }
     : {
         schema: './src/lib/schema-pg.ts',

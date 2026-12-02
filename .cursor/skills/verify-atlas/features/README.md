@@ -32,6 +32,7 @@ Each feature file has an H1, one paragraph, then these H2 sections in order: `Su
 ## Features
 
 - [Sign up and sign in](./sign-up-and-sign-in.md) covers account creation, bad credentials, and the signed-out gate.
+- [Local mode](./local-mode.md) covers SQLite without sign-in when `ATLAS_LOCAL_MODE=1`, and the signed-out gate when it is off.
 - [Personal space and nested pages](./personal-space.md) covers the private space, creating a page, and nesting it.
 - [Admin reset](./admin-reset.md) covers the reset route, the lock, and the log grep.
 - [Failed save](./failed-save.md) covers reload, the Retry banner, the 413 too-big message, the conflict strip, and stopping New page when the flush fails.

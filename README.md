@@ -6,7 +6,8 @@ Personal space and nested pages. One Docker image.
 
 The app is configured only by:
 
-- `DB_DIALECT` — optional. `postgres` (default) or `sqlite`. Setting `DB_DIALECT=sqlite` runs against a local SQLite file (defaults to `./atlas.db` if `DATABASE_URL` is unset). SQLite is also selected automatically when `DATABASE_URL` starts with `file:` or `sqlite:` or is `:memory:`.
+- `ATLAS_LOCAL_MODE` — optional. Off unless the value is exactly `1`. When it is `1`, the app stores data in SQLite and does not require sign-in. A Postgres `DATABASE_URL` is ignored so it is not opened and is not used as a filename. Set `DATABASE_URL` to a `file:` or `sqlite:` URL to choose the file; otherwise the file is `./atlas.db`. `DB_DIALECT` is ignored while this is on. Production refuses to boot when this is `1`, so a deployed site keeps its auth and database. Any other value, including unset, leaves auth and the data store unchanged.
+- `DB_DIALECT` — optional. `postgres` (default) or `sqlite`. Setting `DB_DIALECT=sqlite` runs against a local SQLite file (defaults to `./atlas.db` if `DATABASE_URL` is unset). SQLite is also selected automatically when `DATABASE_URL` starts with `file:` or `sqlite:` or is `:memory:`. Sign-in still applies unless `ATLAS_LOCAL_MODE=1`.
 - `DATABASE_URL` — Postgres connection string (direct URL for migrations), or a SQLite path / `file:` / `sqlite:` URL when using SQLite (optional when `DB_DIALECT=sqlite`, defaulting to `./atlas.db`).
 - `BETTER_AUTH_SECRET` — auth signing secret from the environment. Production refuses to boot if it is missing or empty.
 - `BETTER_AUTH_URL` — public origin, e.g. `http://localhost:3000`. This is the better-auth base URL. Production refuses to boot if it is missing or empty.
@@ -16,6 +17,26 @@ The app is configured only by:
 - `AUTO_MIGRATE` — optional. Off unless the value is exactly `1`. When it is `1`, the start command applies the SQL in `drizzle/` (or `drizzle-sqlite/` in SQLite mode) and starts the server only after that exits 0. Concurrent Postgres starts take one advisory lock, so one start applies the migrations and the others wait, then continue. Any other value, including unset, execs `node .output/server/index.mjs` and does not open a migration connection.
 
 ## Local
+
+### Local mode (SQLite, no sign-in)
+
+```bash
+pnpm install
+export ATLAS_LOCAL_MODE=1
+pnpm db:migrate
+pnpm dev
+```
+
+Open `http://localhost:3000`. The app signs you in as a local user and stores pages in `./atlas.db`. No `BETTER_AUTH_SECRET` or `BETTER_AUTH_URL` is required. To put the file somewhere else:
+
+```bash
+export ATLAS_LOCAL_MODE=1
+export DATABASE_URL=file:./data/atlas.db
+pnpm db:migrate
+pnpm dev
+```
+
+Unset `ATLAS_LOCAL_MODE`, or set it to anything other than `1`, to use the normal sign-in flow and the database selected by `DB_DIALECT` / `DATABASE_URL`.
 
 ### Quick start with SQLite (no Postgres required)
 

@@ -35,6 +35,7 @@ import {
 } from '#/lib/teams'
 import { listApiTokens } from '#/lib/api-tokens'
 import { setNewPassword } from '#/lib/password'
+import { isLocalMode } from '#/lib/local-mode'
 import {
   readSession,
   requireSession,
@@ -86,6 +87,7 @@ export const fetchSession = createServerFn({ method: 'GET' }).handler(
         email: session.user.email,
         mustChangePassword: Boolean(rows[0]?.mustChangePassword),
       },
+      localMode: isLocalMode(),
     }
   },
 )
@@ -171,17 +173,28 @@ export const createPageFn = createServerFn({ method: 'POST' })
       }
       const parentRaw = record.parentId
       let parentId: string | null | undefined
-      if (parentRaw === undefined || parentRaw === null || typeof parentRaw === 'string') {
+      if (
+        parentRaw === undefined ||
+        parentRaw === null ||
+        typeof parentRaw === 'string'
+      ) {
         parentId = parentRaw
       } else {
         throw new HttpError(400, 'Bad request')
       }
-      const title = record.title === undefined ? undefined : assertPageTitle(record.title)
+      const title =
+        record.title === undefined ? undefined : assertPageTitle(record.title)
       let kind: 'doc' | 'whiteboard' | undefined
       if (record.kind === undefined) kind = undefined
-      else if (record.kind === 'doc' || record.kind === 'whiteboard') kind = record.kind
+      else if (record.kind === 'doc' || record.kind === 'whiteboard')
+        kind = record.kind
       else throw new HttpError(400, 'Bad request')
-      const view = await createPage(context.userId, { spaceId, parentId, title, kind })
+      const view = await createPage(context.userId, {
+        spaceId,
+        parentId,
+        title,
+        kind,
+      })
       await touchLastSpace(context.userId, view.spaceId)
       return view
     } catch (error) {

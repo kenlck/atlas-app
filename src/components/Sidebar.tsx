@@ -127,6 +127,7 @@ export function Sidebar({
   onCreateTeam,
   onNavigate,
   onOpenSearch,
+  localMode = false,
 }: {
   open: boolean
   spaceId: string
@@ -149,6 +150,7 @@ export function Sidebar({
   onCreateTeam: () => void
   onNavigate: () => void
   onOpenSearch: () => void
+  localMode?: boolean
 }) {
   const [shortcut, setShortcut] = useState('Ctrl K')
   const [collapsed, setCollapsed] = useState(false)
@@ -272,22 +274,24 @@ export function Sidebar({
         <div className="foot-copy">
           <div style={{ fontWeight: 600, fontSize: 13 }}>{userName}</div>
         </div>
-        <button
-          type="button"
-          className="it sign-out"
-          aria-label="Sign out"
-          title={rail ? 'Sign out' : undefined}
-          onClick={() =>
-            authClient.signOut({
-              fetchOptions: {
-                onSuccess: () => window.location.assign('/sign-in'),
-              },
-            })
-          }
-        >
-          <SignOutGlyph />
-          <span className="it-label">Sign out</span>
-        </button>
+        {localMode ? null : (
+          <button
+            type="button"
+            className="it sign-out"
+            aria-label="Sign out"
+            title={rail ? 'Sign out' : undefined}
+            onClick={() =>
+              authClient.signOut({
+                fetchOptions: {
+                  onSuccess: () => window.location.assign('/sign-in'),
+                },
+              })
+            }
+          >
+            <SignOutGlyph />
+            <span className="it-label">Sign out</span>
+          </button>
+        )}
       </div>
     </aside>
   )

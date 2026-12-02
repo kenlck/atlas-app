@@ -13,7 +13,10 @@ const ORIGIN = 'http://127.0.0.1:3000'
 const DUMMY_AUTH = 'dummy-better-auth-secret-32-chars'
 const DUMMY_ADMIN = 'dummy-admin-api-secret-32-characters'
 
-function boot(overrides: Record<string, string | undefined>, unset: string[] = []) {
+function boot(
+  overrides: Record<string, string | undefined>,
+  unset: string[] = [],
+) {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     NODE_ENV: 'production',
@@ -55,7 +58,9 @@ describe('production boot', () => {
     const result = boot({ BETTER_AUTH_SECRET: short })
     const output = outputOf(result)
     expect(result.status).not.toBe(0)
-    expect(output).toContain('BETTER_AUTH_SECRET must be at least 32 characters')
+    expect(output).toContain(
+      'BETTER_AUTH_SECRET must be at least 32 characters',
+    )
     expect(output).not.toContain(short)
     expect(output).not.toContain(DUMMY_AUTH)
     expect(output).not.toContain(DUMMY_ADMIN)
@@ -76,6 +81,19 @@ describe('production boot', () => {
       expect(output).not.toContain(DUMMY_ADMIN)
       expect(output).not.toContain('127.0.0.1:5432')
     }
+  })
+
+  it('refuses to boot when ATLAS_LOCAL_MODE=1', () => {
+    const result = boot({ ATLAS_LOCAL_MODE: '1' })
+    const output = outputOf(result)
+    expect(result.status).not.toBe(0)
+    expect(output).toContain('ATLAS_LOCAL_MODE cannot be enabled in production')
+    expect(output).not.toContain(DUMMY_AUTH)
+    expect(output).not.toContain(DUMMY_ADMIN)
+    const off = boot({ ATLAS_LOCAL_MODE: '0' })
+    expect(off.status).toBe(0)
+    const ignored = boot({ ATLAS_LOCAL_MODE: 'true' })
+    expect(ignored.status).toBe(0)
   })
 
   it('refuses to boot when TRUSTED_PROXY_HOPS is not a positive integer', () => {
@@ -152,12 +170,16 @@ describe('client ip', () => {
       ATLAS_DB_MIGRATED: '1',
     }
     delete env.TRUSTED_PROXY_HOPS
-    const result = spawnSync(process.execPath, [TSX, 'scripts/verify-client-ip.ts'], {
-      cwd: ROOT,
-      encoding: 'utf8',
-      timeout: 30000,
-      env,
-    })
+    const result = spawnSync(
+      process.execPath,
+      [TSX, 'scripts/verify-client-ip.ts'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30000,
+        env,
+      },
+    )
     const output = `${result.stdout}${result.stderr}`
     expect(result.status, output).toBe(0)
     expect(output).toContain('header=spoof, real-client, proxy')

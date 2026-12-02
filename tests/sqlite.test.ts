@@ -9,8 +9,10 @@ import {
   getDbDialect,
   isSqlite,
   isUniqueViolation,
+  resolveActiveSqliteTarget,
   resolveSqliteTarget,
 } from '../src/lib/db-dialect'
+import { isLocalMode } from '../src/lib/local-mode'
 import { handleDrawingRequest } from '../src/lib/drawing-request'
 import {
   archivePage,
@@ -67,6 +69,71 @@ describe('db dialect resolution', () => {
     expect(
       getDbDialect({ DATABASE_URL: 'postgres://atlas:atlas@127.0.0.1/atlas' }),
     ).toBe('postgres')
+  })
+
+  it('turns on only when ATLAS_LOCAL_MODE is exactly 1', () => {
+    expect(isLocalMode({})).toBe(false)
+    expect(isLocalMode({ ATLAS_LOCAL_MODE: '1' })).toBe(true)
+    expect(isLocalMode({ ATLAS_LOCAL_MODE: ' 1 ' })).toBe(true)
+    expect(isLocalMode({ ATLAS_LOCAL_MODE: 'true' })).toBe(false)
+    expect(isLocalMode({ ATLAS_LOCAL_MODE: 'yes' })).toBe(false)
+    expect(isLocalMode({ ATLAS_LOCAL_MODE: '0' })).toBe(false)
+  })
+
+  it('stores local mode in sqlite even when DATABASE_URL is postgres', () => {
+    const postgres = 'postgres://atlas:atlas@127.0.0.1/atlas'
+    expect(
+      getDbDialect({
+        ATLAS_LOCAL_MODE: '1',
+        DB_DIALECT: 'postgres',
+        DATABASE_URL: postgres,
+      }),
+    ).toBe('sqlite')
+    expect(isSqlite({ ATLAS_LOCAL_MODE: '1', DATABASE_URL: postgres })).toBe(
+      true,
+    )
+    expect(
+      resolveActiveSqliteTarget({
+        ATLAS_LOCAL_MODE: '1',
+        DATABASE_URL: postgres,
+      }),
+    ).toEqual({
+      url: 'file:./atlas.db',
+      filePath: resolve('./atlas.db'),
+    })
+    expect(
+      resolveActiveSqliteTarget({
+        ATLAS_LOCAL_MODE: '1',
+        DATABASE_URL: 'file:./data/local.db',
+      }),
+    ).toEqual({
+      url: 'file:./data/local.db',
+      filePath: resolve('./data/local.db'),
+    })
+  })
+
+  it('leaves the dialect alone when local mode is off', () => {
+    expect(
+      getDbDialect({
+        ATLAS_LOCAL_MODE: '0',
+        DATABASE_URL: 'postgres://atlas:atlas@127.0.0.1/atlas',
+      }),
+    ).toBe('postgres')
+    expect(
+      getDbDialect({
+        ATLAS_LOCAL_MODE: 'true',
+        DB_DIALECT: 'postgres',
+        DATABASE_URL: 'file:./ignored.db',
+      }),
+    ).toBe('postgres')
+    expect(
+      resolveActiveSqliteTarget({
+        DATABASE_URL: 'file:./data/dev.db',
+      }),
+    ).toEqual({
+      url: 'file:./data/dev.db',
+      filePath: resolve('./data/dev.db'),
+    })
   })
 
   it('rejects unsupported DB_DIALECT values', () => {

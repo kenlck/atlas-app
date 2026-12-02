@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import postgres from 'postgres'
-import { isSqlite, resolveSqliteTarget } from '../src/lib/db-dialect'
+import { isSqlite, resolveActiveSqliteTarget } from '../src/lib/db-dialect'
 import { postgresPoolOptions } from '../src/lib/postgres-options'
 
 // Session lock held for the whole migrate() call, on its own connection.
@@ -41,7 +41,7 @@ if (isSqlite()) {
   ].find((dir) => existsSync(join(dir, 'meta/_journal.json')))
   if (!migrationsFolder) fail('drizzle-sqlite journal not found')
 
-  const target = resolveSqliteTarget()
+  const target = resolveActiveSqliteTarget()
   if (target.filePath) {
     mkdirSync(dirname(target.filePath), { recursive: true })
   }
