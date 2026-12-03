@@ -9,6 +9,7 @@ const SNIPPET_RADIUS = 40
 export type SearchHit = {
   id: string
   title: string
+  kind: 'doc' | 'whiteboard'
   spaceId: string
   spaceName: string
   updatedAt: string
@@ -23,6 +24,7 @@ export type SearchOptions = {
 type SearchRow = {
   id: string
   title: string
+  kind: string
   body_text: string
   space_id: string
   space_name: string
@@ -79,6 +81,7 @@ async function querySearchRows(
         SELECT
           page.id,
           page.title,
+          page.kind,
           page.body_text,
           page.space_id,
           space.name AS space_name,
@@ -114,6 +117,7 @@ async function querySearchRows(
     return result.rows.map((row) => ({
       id: String(row.id),
       title: String(row.title),
+      kind: String(row.kind ?? 'doc'),
       body_text: String(row.body_text ?? ''),
       space_id: String(row.space_id),
       space_name: String(row.space_name),
@@ -132,6 +136,7 @@ async function querySearchRows(
     SELECT
       page.id,
       page.title,
+      page.kind,
       page.body_text,
       page.space_id,
       space.name AS space_name,
@@ -180,6 +185,7 @@ export async function searchVisiblePages(
     return {
       id: row.id,
       title: row.title,
+      kind: row.kind === 'whiteboard' ? 'whiteboard' : 'doc',
       spaceId: row.space_id,
       spaceName: row.space_name,
       updatedAt: isoTime(row.recency),

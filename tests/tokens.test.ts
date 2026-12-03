@@ -187,6 +187,8 @@ describe('api tokens', () => {
       'get_page',
       'create_page',
       'update_page',
+      'get_whiteboard',
+      'update_whiteboard',
     ])
     const used = await listApiTokens(person.user.id)
     expect(used[0]?.lastUsedAt).toEqual(expect.any(String))
