@@ -2,14 +2,27 @@ import { inArray } from 'drizzle-orm'
 import type { Json } from './body-text'
 import { emptyDoc } from './body-text'
 import { getDb } from './db'
-import { HttpError } from './http'
+import { HttpError, notFound } from './http'
 import { markdownToTiptap, tiptapToMarkdown } from './markdown-body'
 import {
   MCP_MAX_BODY_BYTES,
   allowMcpRequest,
 } from './mcp-limit'
-import { WHITEBOARD_PLACEHOLDER } from './drawing'
-import { createPageForToken, getPageView, updatePageForToken } from './pages'
+import {
+  WHITEBOARD_PLACEHOLDER,
+  hasPendingImage,
+  parseDrawingFiles,
+  parseWhiteboardElements,
+  plainAppState,
+} from './drawing'
+import type { DrawingFiles } from './drawing'
+import {
+  createPageForToken,
+  getPageView,
+  updatePageForToken,
+  updateWhiteboardForToken,
+} from './pages'
+import type { PageView } from './pages'
 import { searchVisiblePages } from './search'
 import { space } from './schema'
 import { listMySpaces } from './teams'
@@ -22,6 +35,8 @@ type ToolName =
   | 'get_page'
   | 'create_page'
   | 'update_page'
+  | 'get_whiteboard'
+  | 'update_whiteboard'
 
 const PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18']
 const READ_TOOLS = new Set([
@@ -29,6 +44,16 @@ const READ_TOOLS = new Set([
   'search_pages',
   'get_page',
   'read_page',
+  'get_whiteboard',
+])
+const GET_WHITEBOARD_ARGS = new Set(['page_id'])
+const UPDATE_WHITEBOARD_ARGS = new Set([
+  'page_id',
+  'version',
+  'title',
+  'elements',
+  'app_state',
+  'files',
 ])
 
 const TOOLS: Array<{ name: ToolName; description: string; inputSchema: Json }> =
@@ -54,7 +79,8 @@ const TOOLS: Array<{ name: ToolName; description: string; inputSchema: Json }> =
     },
     {
       name: 'get_page',
-      description: 'Read one page as Markdown.',
+      description:
+        'Read one page as Markdown. For whiteboards, use get_whiteboard.',
       inputSchema: {
         type: 'object',
         properties: { page_id: { type: 'string' } },
@@ -80,7 +106,7 @@ const TOOLS: Array<{ name: ToolName; description: string; inputSchema: Json }> =
     {
       name: 'update_page',
       description:
-        'Update a page title or Markdown body. Pass the updated_at from the last read.',
+        'Update a page title or Markdown body. Pass the updated_at from the last read. For whiteboard scenes, use update_whiteboard.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -90,6 +116,38 @@ const TOOLS: Array<{ name: ToolName; description: string; inputSchema: Json }> =
           updated_at: { type: 'string' },
         },
         required: ['page_id', 'updated_at'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'get_whiteboard',
+      description:
+        'Read a whiteboard page, including its Excalidraw elements, app state, embedded files, and version.',
+      inputSchema: {
+        type: 'object',
+        properties: { page_id: { type: 'string' } },
+        required: ['page_id'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'update_whiteboard',
+      description:
+        'Update a whiteboard page title or Excalidraw scene (elements, app_state, files). Pass the version from the last get_whiteboard read.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          page_id: { type: 'string' },
+          version: { type: 'integer', minimum: 0 },
+          title: { type: 'string' },
+          elements: {
+            type: 'array',
+            items: { type: 'object' },
+          },
+          app_state: { type: 'object' },
+          files: { type: 'object' },
+        },
+        required: ['page_id', 'version'],
         additionalProperties: false,
       },
     },
@@ -164,17 +222,46 @@ function stringArg(args: Record<string, unknown>, key: string) {
   return typeof value === 'string' ? value : undefined
 }
 
+function assertAllowedKeys(
+  args: Record<string, unknown>,
+  allowed: Set<string>,
+) {
+  for (const key of Object.keys(args)) {
+    if (!allowed.has(key)) throw new HttpError(400, 'Bad request')
+  }
+}
+
 async function pagePayload(userId: string, pageId: string) {
   const view = await getPageView(userId, pageId)
   return {
     id: view.id,
     space_id: view.spaceId,
     parent_id: view.parentId,
+    kind: view.kind,
     title: view.title,
     body:
       view.kind === 'whiteboard'
         ? WHITEBOARD_PLACEHOLDER
         : tiptapToMarkdown(view.body),
+    updated_at: view.updatedAt,
+  }
+}
+
+function whiteboardPayload(view: PageView) {
+  if (view.kind !== 'whiteboard') {
+    throw new HttpError(400, 'Page is not a whiteboard')
+  }
+  if (!view.drawing) notFound()
+  return {
+    id: view.id,
+    space_id: view.spaceId,
+    parent_id: view.parentId,
+    drawing_id: view.drawing.id,
+    title: view.title,
+    version: view.drawing.version,
+    elements: view.drawing.elements,
+    app_state: view.drawing.appState,
+    files: view.drawing.files,
     updated_at: view.updatedAt,
   }
 }
@@ -234,6 +321,13 @@ async function callTool(
     if (!pageId) throw new HttpError(400, 'Bad request')
     return pagePayload(userId, pageId)
   }
+  if (name === 'get_whiteboard') {
+    assertAllowedKeys(args, GET_WHITEBOARD_ARGS)
+    const pageId = stringArg(args, 'page_id')
+    if (!pageId) throw new HttpError(400, 'Bad request')
+    const view = await getPageView(userId, pageId)
+    return whiteboardPayload(view)
+  }
   if (name === 'create_page') {
     const spaceId = stringArg(args, 'space_id')
     if (!spaceId) throw new HttpError(400, 'Bad request')
@@ -285,6 +379,76 @@ async function callTool(
       updatedAt: args.updated_at,
     })
     return pagePayload(userId, updated.id)
+  }
+  if (name === 'update_whiteboard') {
+    assertAllowedKeys(args, UPDATE_WHITEBOARD_ARGS)
+    const pageId = stringArg(args, 'page_id')
+    if (!pageId) throw new HttpError(400, 'Bad request')
+    const version = args.version
+    if (
+      typeof version !== 'number' ||
+      !Number.isInteger(version) ||
+      version < 0
+    ) {
+      throw new HttpError(400, 'Bad request')
+    }
+    if (args.title !== undefined && typeof args.title !== 'string') {
+      throw new HttpError(400, 'Bad request')
+    }
+    let elements: Json[] | undefined
+    if (args.elements !== undefined) {
+      const parsed = parseWhiteboardElements(args.elements)
+      if (!parsed) throw new HttpError(400, 'Bad request')
+      elements = parsed
+    }
+    let appState: { [key: string]: Json } | undefined
+    if (args.app_state !== undefined) {
+      if (
+        args.app_state === null ||
+        typeof args.app_state !== 'object' ||
+        Array.isArray(args.app_state)
+      ) {
+        throw new HttpError(400, 'Bad request')
+      }
+      appState = plainAppState(args.app_state)
+    }
+    let files: DrawingFiles | undefined
+    if (args.files !== undefined) {
+      if (
+        args.files === null ||
+        typeof args.files !== 'object' ||
+        Array.isArray(args.files)
+      ) {
+        throw new HttpError(400, 'Bad request')
+      }
+      const parsed = parseDrawingFiles(args.files)
+      if (!parsed) throw new HttpError(400, 'Bad request')
+      files = parsed
+    }
+    if (
+      args.title === undefined &&
+      elements === undefined &&
+      appState === undefined &&
+      files === undefined
+    ) {
+      throw new HttpError(400, 'Bad request')
+    }
+    if (
+      elements !== undefined &&
+      files !== undefined &&
+      hasPendingImage(elements, files)
+    ) {
+      throw new HttpError(400, 'Bad request')
+    }
+    const updated = await updateWhiteboardForToken(userId, tokenId, {
+      pageId,
+      version,
+      title: stringArg(args, 'title'),
+      elements,
+      appState,
+      files,
+    })
+    return whiteboardPayload(updated)
   }
   throw new HttpError(400, 'Bad request')
 }

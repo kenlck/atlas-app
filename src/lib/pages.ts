@@ -7,12 +7,18 @@ import { diagramIds } from './diagram'
 import { getDb, withRowLock } from './db'
 import { isSqlite } from './db-dialect'
 import {
+  BOARD_CONFLICT,
+  DRAWING_MAX_BYTES,
+  activeDrawingFiles,
   cleanPreviewSvg,
   drawingLabelText,
   emptyScene,
+  hasPendingImage,
+  sameDrawingFiles,
+  sceneChanged,
   sceneFromStored,
 } from './drawing'
-import type { DrawingScene } from './drawing'
+import type { DrawingFiles, DrawingScene } from './drawing'
 import { HttpError, notFound } from './http'
 import { assertPageBody, assertPageTitle } from './page-input'
 import { newId } from './ids'
@@ -874,6 +880,100 @@ export async function updatePageForToken(
   const body = input.body === undefined ? (row.body as Json) : input.body
   await writeDocBody(userId, row.id, title, body, tokenId, row.updatedAt)
   return getPageView(userId, row.id)
+}
+
+export async function updateWhiteboardForToken(
+  userId: string,
+  tokenId: string,
+  input: {
+    pageId: string
+    version: number
+    title?: string
+    elements?: Json[]
+    appState?: { [key: string]: Json }
+    files?: DrawingFiles
+  },
+) {
+  const nextTitle =
+    input.title === undefined ? null : assertPageTitle(input.title)
+  const access = await assertAccess(userId, { pageId: input.pageId })
+  const row = access.page
+  if (!row) notFound()
+  if (row.kind !== 'whiteboard') {
+    throw new HttpError(400, 'Page is not a whiteboard')
+  }
+  const db = getDb()
+  await db.transaction(async (tx) => {
+    const held = await lockWritablePage(tx, userId, row.id)
+    if (held.page.kind !== 'whiteboard') {
+      throw new HttpError(400, 'Page is not a whiteboard')
+    }
+    const locked = await withRowLock(
+      tx
+        .select({
+          id: drawing.id,
+          version: drawing.version,
+          scene: drawing.scene,
+        })
+        .from(drawing)
+        .where(eq(drawing.pageId, held.page.id))
+        .limit(1),
+      'update',
+    )
+    const board = locked[0]
+    if (!board) notFound()
+    if (board.version !== input.version) {
+      throw new HttpError(409, BOARD_CONFLICT)
+    }
+    const storedScene = sceneFromStored(board.scene)
+    const nextElements = input.elements ?? storedScene.elements
+    const nextAppState = input.appState ?? storedScene.appState
+    const candidateFiles = input.files ?? storedScene.files
+    if (hasPendingImage(nextElements, candidateFiles)) {
+      throw new HttpError(400, 'Bad request')
+    }
+    const nextFiles = activeDrawingFiles(nextElements, candidateFiles)
+    const nextScene: DrawingScene = {
+      elements: nextElements,
+      appState: nextAppState,
+      files: nextFiles,
+    }
+    if (
+      Buffer.byteLength(JSON.stringify(nextScene), 'utf8') > DRAWING_MAX_BYTES
+    ) {
+      throw new HttpError(413, 'Payload too large')
+    }
+    const sceneEdited =
+      sceneChanged(storedScene.elements, nextElements) ||
+      !sameDrawingFiles(storedScene.files, nextFiles)
+    const titleEdited = nextTitle !== null && nextTitle !== held.page.title
+    const edited = sceneEdited || titleEdited
+    const now = new Date()
+    const written = await tx
+      .update(drawing)
+      .set({
+        scene: nextScene,
+        version: sql`${drawing.version} + 1`,
+        updatedAt: now,
+      })
+      .where(and(eq(drawing.id, board.id), eq(drawing.version, input.version)))
+      .returning({ id: drawing.id })
+    if (written.length === 0) {
+      throw new HttpError(409, BOARD_CONFLICT)
+    }
+    await tx
+      .update(page)
+      .set({
+        ...(nextTitle === null ? {} : { title: nextTitle }),
+        bodyText: drawingLabelText(nextElements),
+        updatedBy: userId,
+        updatedAt: now,
+        ...(edited ? { lastEditedBy: userId, lastEditedAt: now } : {}),
+        updatedViaTokenId: tokenId,
+      })
+      .where(eq(page.id, held.page.id))
+  })
+  return getPageView(userId, input.pageId)
 }
 
 export async function refreshDocText(

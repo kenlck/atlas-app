@@ -289,6 +289,25 @@ export function plainElements(value: unknown): Json[] | null {
   }
 }
 
+export function parseWhiteboardElements(value: unknown): Json[] | null {
+  const parsed = plainElements(value)
+  if (!parsed) return null
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+    const record = item as Record<string, unknown>
+    if (typeof record.type !== 'string' || record.type.trim().length === 0) {
+      return null
+    }
+    if (
+      record.id !== undefined &&
+      (typeof record.id !== 'string' || record.id.trim().length === 0)
+    ) {
+      return null
+    }
+  }
+  return parsed
+}
+
 export function sceneFromStored(value: unknown): DrawingScene {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     return emptyScene
